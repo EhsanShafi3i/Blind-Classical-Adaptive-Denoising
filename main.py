@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Starter runner for the blind denoising Extension.
+
+Students should replace only ``denoise_image`` (and add their own helpers).
+The submitted program must produce one grayscale PNG with the same filename and
+dimensions as every input image.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from denoiser import BlindAdaptiveDenoiser
+
+_denoiser = BlindAdaptiveDenoiser()
+
+
+def denoise_image(noisy: np.ndarray) -> np.ndarray:
+    """Keep the runner API stable while delegating denoising to the class."""
+    return _denoiser.denoise(noisy)
+
+
+def run(input_dir: Path, output_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    input_paths = sorted(input_dir.glob("*.png"))
+    if not input_paths:
+        raise SystemExit(f"No PNG images found in {input_dir}")
+
+    for input_path in input_paths:
+        with Image.open(input_path) as image:
+            noisy = np.asarray(image.convert("L"))
+        restored = denoise_image(noisy)
+        if restored.shape != noisy.shape:
+            raise ValueError(f"Shape changed for {input_path.name}")
+        Image.fromarray(restored.astype(np.uint8), mode="L").save(
+            output_dir / input_path.name
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input-dir", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+    run(args.input_dir, args.output_dir)
+
+
+if __name__ == "__main__":
+    main()
