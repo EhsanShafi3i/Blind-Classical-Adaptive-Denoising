@@ -38,24 +38,29 @@ flowchart TD
     E --> F["Validate non-empty 2D input; convert to float32"]
     F --> G["Detect impulse candidates"]
     G --> H["Replace only candidates with a 3x3 local median"]
-    H --> I["Compute 2x2 Haar diagonal detail coefficients"]
-    I --> J["Estimate global noise sigma with robust MAD"]
-    I --> K["Estimate 8-band sigma profiles along Y and X"]
-    K --> L{"Strong monotonic profile?"}
-    J --> M{"Estimated sigma < 8?"}
-    L -->|No| N["Use a constant sigma map"]
-    L -->|Yes| O["Fit profile and expand it over the image"]
-    M -->|Yes| P["Apply low-radius Gaussian smoothing"]
-    M -->|No| Q["Estimate local image activity"]
-    N --> Q
-    O --> Q
-    Q --> R["Detail-adaptive Gaussian estimate"]
-    Q --> U["Local 5x5 Wiener estimate"]
-    R --> V["Blend estimates: 40% constant / 25% spatial"]
-    U --> V
-    P --> S["Clip, round, and convert to uint8"]
-    V --> S
-    S --> T["Save grayscale PNG with original name"]
+    H --> I{"Strong periodic stripe peak?"}
+    I -->|Yes| J["Apply paired 2D Fourier notch"]
+    I -->|No| K["Keep impulse-repaired image"]
+    J --> L["Compute 2x2 Haar diagonal details"]
+    K --> L
+    L --> M["Estimate global sigma and X/Y profiles"]
+    M --> N{"Estimated sigma < 8?"}
+    N -->|Yes| O{"Fourier notch applied?"}
+    O -->|Yes| P["Return Fourier-filtered result"]
+    O -->|No| Q["Apply low-radius Gaussian smoothing"]
+    N -->|No| R{"Strong monotonic profile?"}
+    R -->|No| S["Use a constant sigma map"]
+    R -->|Yes| T["Fit profile and expand it over the image"]
+    S --> U["Estimate local image activity"]
+    T --> U
+    U --> V["Detail-adaptive Gaussian estimate"]
+    U --> W["Local 5x5 Wiener estimate"]
+    V --> X["Blend estimates: 40% constant / 25% spatial"]
+    W --> X
+    P --> Y["Clip, round, and convert to uint8"]
+    Q --> Y
+    X --> Y
+    Y --> Z["Save grayscale PNG with original name"]
 ```
 
 The inference path is intentionally separate from offline evaluation. The
@@ -95,7 +100,35 @@ candidate detector reached pooled precision `0.999`, recall `0.993`, and F1
 for evaluation only. Pixels changed to the same value they already had cannot
 be identified from that difference mask.
 
-### Stage 2 — Gaussian-noise estimation
+### Stage 2 — Periodic-stripe detection and Fourier notch
+
+**Goal:** Route strong, axis-aligned periodic stripes to the Fourier domain
+without changing the existing path for other inputs.
+
+After impulse candidates are repaired, the detector averages the image along
+each axis to form one-dimensional projections. A small Gaussian trend is
+removed from each projection and a Hann window reduces spectral leakage. The
+real FFT magnitude is converted to log scale; a 15-bin median background is
+subtracted to estimate local peak prominence. A candidate must be a local
+maximum, have prominence of at least `2.9`, and lie between frequency bins `4`
+and one quarter of the projection length.
+
+If a peak qualifies, its symmetric pair is attenuated in the shifted 2D FFT by
+Gaussian-shaped notch masks with a radius of `1.5` frequency bins. The inverse
+FFT gives the filtered image. The noise estimator then checks the residual:
+when estimated sigma is below `8`, the Fourier result is returned directly;
+otherwise the existing adaptive Gaussian/Wiener path processes the residual.
+
+The detector is intentionally conservative and currently targets strong
+horizontal or vertical periodic stripes. It is not a general periodic-noise
+classifier. On the existing 24 Development and 24 generated test images, no
+Fourier route was selected and outputs remained byte-identical to the
+pre-Fourier implementation. Synthetic stripe tests activated both axis routes
+and showed substantial PSNR improvements. Natural repetitive textures can
+still resemble periodic noise, so the threshold should be assessed on
+independent data before being lowered.
+
+### Stage 3 — Gaussian-noise estimation
 
 **Goal:** Estimate Gaussian noise strength from the noisy image without
 mistaking all high-frequency image structure for noise.
@@ -125,7 +158,7 @@ edges and outliers, but natural texture can still bias the estimate.
 Impulse candidates are replaced before this estimate is computed. This
 prevents detected extreme pixels from dominating the high-frequency statistics.
 
-### Stage 3 — Spatial variation and direction
+### Stage 4 — Spatial variation and direction
 
 **Goal:** Detect a monotonic change in Gaussian-noise strength along one image
 axis and estimate its direction.
@@ -157,7 +190,7 @@ These are practical decision thresholds, not universal statistical constants.
 The development set showed clear monotonic profiles for its spatial Gaussian
 examples and small band fluctuations for its constant-noise examples.
 
-### Stage 4 — Adaptive Gaussian filtering
+### Stage 5 — Adaptive Gaussian filtering
 
 **Goal:** Remove more Gaussian noise in flat regions while preserving detail
 near edges and texture.
@@ -165,7 +198,7 @@ near edges and texture.
 The base Gaussian-filter radius is mapped from an estimated noise sigma:
 
 ```text
-base_radius = clip(0.35 + 0.035 * max(0, sigma_hat - 8), 0.35, 1.2)
+base_radius = clip(0.35 + 0.035 * max(0, sigma_hat - 8), 0.35, 0.7)
 ```
 
 For low estimated sigma (`< 8`), the pipeline uses this conservative global
@@ -213,7 +246,7 @@ remaining weight is assigned to the detail-adaptive Gaussian estimate. The
 blend is skipped in the low-noise path, which preserves the conservative
 Gaussian behavior used after impulse repair.
 
-### Stage 5 — Output contract and runner integration
+### Stage 6 — Output contract and runner integration
 
 After filtering, values are clipped to `[0, 255]`, rounded, and converted to
 `uint8`. The runner checks that the result shape matches the input and saves it
@@ -231,6 +264,8 @@ wrapper, so the runner and CLI do not need to know about the internal class.
   impulses, estimates noise, chooses a filtering path, and returns `uint8`.
 - `_detect_impulse_candidates`: applies endpoint and local-median deviation
   tests to identify impulse candidates.
+- `_detect_periodic_stripe` and `_fourier_notch`: route strong axis-aligned
+  stripe peaks through a paired 2D Fourier notch filter.
 - `_haar_diagonal_details` and `_robust_sigma`: compute Haar details and a
   robust Gaussian noise estimate.
 - `_estimate_noise_profile`: estimates global sigma and checks for monotonic
@@ -272,6 +307,8 @@ Validation also confirmed:
 - All 24 development PNGs are processed.
 - Output images remain grayscale and preserve their dimensions.
 - The output filenames match the input filenames.
+- The Fourier detector selects no samples from either existing 24-image
+  dataset; their denoised pixels remain byte-identical to the prior version.
 
 ## 6. Files and Responsibilities
 

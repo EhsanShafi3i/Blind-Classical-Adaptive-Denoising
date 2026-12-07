@@ -8,6 +8,7 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .mypy_cache/
+.ipynb_checkpoints/
 
 # Build artifacts
 build/
@@ -23,3 +24,7 @@ noisy_test_outputs/
 .idea/
 .DS_Store
 Thumbs.db
+
+
+HW_2_Shafiei_Ehsan
+HW_2_Shafiei_Ehsan.*

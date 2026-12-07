@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, median_filter, uniform_filter
+from scipy.ndimage import (
+    gaussian_filter,
+    gaussian_filter1d,
+    maximum_filter1d,
+    median_filter,
+    uniform_filter,
+)
 
 
 class BlindAdaptiveDenoiser:
@@ -20,10 +26,16 @@ class BlindAdaptiveDenoiser:
         repaired = float_image.copy()
         repaired[impulse_mask] = local_median[impulse_mask]
 
+        periodic_stripe = self._detect_periodic_stripe(repaired)
+        if periodic_stripe is not None:
+            repaired = self._fourier_notch(repaired, periodic_stripe)
+
         noise_sigma, spatial_axis, sigma_profile = self._estimate_noise_profile(
             repaired
         )
         if noise_sigma < 8.0:
+            if periodic_stripe is not None:
+                return np.rint(np.clip(repaired, 0, 255)).astype(np.uint8)
             restored = gaussian_filter(
                 repaired,
                 sigma=float(self._gaussian_radius(noise_sigma)),
@@ -42,6 +54,71 @@ class BlindAdaptiveDenoiser:
             restored = restored * (1.0 - blend) + local_wiener * blend
 
         return np.rint(np.clip(restored, 0, 255)).astype(np.uint8)
+
+    @staticmethod
+    def _detect_periodic_stripe(
+        image: np.ndarray,
+    ) -> tuple[int, int, float] | None:
+        """Find strong periodic stripes using 1D spectra of image projections."""
+        best_candidate: tuple[int, int, float] | None = None
+
+        for axis in (0, 1):
+            profile = image.mean(axis=axis)
+            if profile.size < 32:
+                continue
+
+            residual = profile - gaussian_filter1d(profile, sigma=2.0, mode="reflect")
+            spectrum = np.abs(np.fft.rfft(residual * np.hanning(profile.size)))
+            log_spectrum = np.log(spectrum + 1e-6)
+            prominence = log_spectrum - median_filter(
+                log_spectrum, size=15, mode="reflect"
+            )
+            local_maximum = maximum_filter1d(prominence, size=5, mode="reflect")
+            min_frequency = 4
+            max_frequency = profile.size // 4
+            candidates = np.flatnonzero(
+                (prominence >= 2.9)
+                & (prominence == local_maximum)
+                & (np.arange(prominence.size) >= min_frequency)
+                & (np.arange(prominence.size) <= max_frequency)
+            )
+            if candidates.size == 0:
+                continue
+
+            frequency_bin = int(candidates[np.argmax(prominence[candidates])])
+            candidate = (axis, frequency_bin, float(prominence[frequency_bin]))
+            if best_candidate is None or candidate[2] > best_candidate[2]:
+                best_candidate = candidate
+
+        return best_candidate
+
+    @staticmethod
+    def _fourier_notch(image: np.ndarray, stripe: tuple[int, int, float]) -> np.ndarray:
+        """Suppress the symmetric Fourier peaks of an axis-aligned stripe."""
+        axis, frequency_bin, _ = stripe
+        height, width = image.shape
+        centered_rows = np.arange(height) - height // 2
+        centered_columns = np.arange(width) - width // 2
+        rows, columns = np.meshgrid(centered_rows, centered_columns, indexing="ij")
+
+        if axis == 0:
+            centers = ((0, frequency_bin), (0, -frequency_bin))
+        else:
+            centers = ((frequency_bin, 0), (-frequency_bin, 0))
+
+        notch_mask = np.ones(image.shape, dtype=np.float32)
+        radius = 1.5
+        for center_row, center_column in centers:
+            row_distance = np.abs(rows - center_row)
+            column_distance = np.abs(columns - center_column)
+            row_distance = np.minimum(row_distance, height - row_distance)
+            column_distance = np.minimum(column_distance, width - column_distance)
+            distance_squared = row_distance**2 + column_distance**2
+            notch_mask *= 1.0 - np.exp(-distance_squared / (2.0 * radius**2))
+
+        spectrum = np.fft.fftshift(np.fft.fft2(image))
+        filtered = np.fft.ifft2(np.fft.ifftshift(spectrum * notch_mask))
+        return filtered.real.astype(np.float32)
 
     @staticmethod
     def _detect_impulse_candidates(noisy: np.ndarray) -> np.ndarray:
@@ -114,7 +191,7 @@ class BlindAdaptiveDenoiser:
         return np.clip(
             0.35 + 0.035 * np.maximum(0.0, noise_sigma - 8.0),
             0.35,
-            1.2,
+            0.7,
         )
 
     @staticmethod

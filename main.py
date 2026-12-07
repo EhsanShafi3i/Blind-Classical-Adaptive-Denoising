@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Starter runner for the blind denoising Extension.
-
-Students should replace only ``denoise_image`` (and add their own helpers).
-The submitted program must produce one grayscale PNG with the same filename and
-dimensions as every input image.
-"""
+"""Command-line runner for blind grayscale image denoising."""
 
 from __future__ import annotations
 

@@ -1,8 +1,9 @@
 # Blind Classical Image Denoising
 
-An automatic grayscale image denoiser built from classical filters. It detects
-impulse noise, estimates Gaussian noise from the input image, and adapts its
-filtering to local image detail and spatial noise variation.
+An automatic grayscale image denoiser combining classical spatial filters
+with a Fourier-domain route for strong periodic stripes. It detects impulse
+noise, estimates Gaussian noise from the input image, and adapts its filtering
+to local image detail and spatial noise variation.
 
 ## Features
 
@@ -10,8 +11,10 @@ filtering to local image detail and spatial noise variation.
   access at inference time.
 - Supports 8-bit grayscale PNG input and preserves each image's dimensions and
   filename.
-- Handles salt-and-pepper, Gaussian, spatially varying Gaussian, and mixed
-  noise.
+- Handles salt-and-pepper, Gaussian, spatially varying Gaussian, mixed noise,
+  and strong axis-aligned periodic stripes.
+- Uses a conservative spectral-peak check to route periodic stripes through a
+  Fourier notch filter; other inputs keep the existing denoising path.
 - Uses NumPy and SciPy; no trained model, pretrained weights, or BM3D.
 
 ## How it works
@@ -20,31 +23,50 @@ filtering to local image detail and spatial noise variation.
 flowchart TD
     A["Input grayscale image"] --> B["Detect extreme impulse candidates"]
     B --> C["Replace candidates with 3x3 local median"]
-    C --> D["Estimate noise sigma and spatial profile"]
-    D --> E{"Estimated sigma < 8?"}
-    E -->|Yes| F["Apply light Gaussian smoothing"]
-    E -->|No| G{"Spatial trend detected?"}
-    G -->|Yes| H["Build per-pixel sigma map"]
-    G -->|No| I["Use constant sigma map"]
-    H --> J["Detail-adaptive Gaussian estimate"]
-    I --> J
-    H --> K["Local 5x5 Wiener estimate"]
-    I --> K
-    J --> L["Blend estimates"]
-    K --> L
-    F --> M["Clip, round, and save grayscale PNG"]
+    C --> D{"Strong periodic stripe peak?"}
+    D -->|Yes| E["Suppress symmetric peaks with a 2D Fourier notch"]
+    D -->|No| F["Keep repaired image"]
+    E --> G["Estimate residual noise sigma and spatial profile"]
+    F --> G
+    G --> H{"Estimated sigma < 8?"}
+    H -->|Yes| I{"Fourier notch applied?"}
+    I -->|Yes| P["Return Fourier-filtered image"]
+    I -->|No| Q["Apply light Gaussian smoothing"]
+    H -->|No| J{"Spatial trend detected?"}
+    J -->|Yes| K["Build per-pixel sigma map"]
+    J -->|No| L["Use constant sigma map"]
+    K --> M["Detail-adaptive Gaussian estimate"]
     L --> M
+    K --> N["Local 5x5 Wiener estimate"]
+    L --> N
+    M --> O["Blend estimates"]
+    N --> O
+    P --> R["Clip, round, and save grayscale PNG"]
+    Q --> R
+    O --> R
 ```
 
 The impulse detector only repairs near-black or near-white pixels when they
-also differ substantially from their local median. For stronger noise, the
-denoiser combines detail-adaptive Gaussian filtering with a local Wiener
-estimate. The Wiener estimate contributes 40% for constant noise and 25% when
-a spatial noise trend is detected. Lower-noise inputs use a conservative
-Gaussian filter without the Wiener blend.
+also differ substantially from their local median. Fourier processing is
+limited to strong periodic stripes detected in the image's row/column
+projections. For other noise, the denoiser uses its existing adaptive
+Gaussian/Wiener path. If Fourier filtering leaves little residual noise, the
+filtered image is returned without additional smoothing.
 
 See [roadmap.md](./roadmap.md) for the estimation details, design constraints,
 limitations, and development notes.
+
+## Interactive method comparison
+
+The English notebook `denoising_methods_comparison.ipynb` explains and compares
+the mean, median, Gaussian, adaptive, and Fourier-notch methods on Development
+examples and a reproducible synthetic periodic-stripe example. It also
+contains an editable one-factor parameter sweep for the Gaussian-radius
+formula, scored on all 24 Development images. The selected production settings
+are base `0.35`, slope `0.035`, onset `8.0`, minimum radius `0.35`, and maximum
+radius `0.7`. Install the optional notebook dependencies with
+`uv sync --locked --group notebook`, then open the notebook in VS Code or
+Jupyter and run all cells.
 
 ## Data
 
@@ -108,12 +130,12 @@ four family mean PSNRs.
 
 Current measurements for `BlindAdaptiveDenoiser`:
 
-- Development set, 24 images: Gaussian **29.56 dB**, salt-and-pepper
-  **36.64 dB**, mixed **30.59 dB**, spatial Gaussian **29.17 dB**; equal-weight
-  family mean **31.49 dB**.
-- Generated `noisy_test` set, 24 images: Gaussian **29.85 dB**,
-  salt-and-pepper **36.70 dB**, mixed **30.82 dB**, spatial Gaussian
-  **29.26 dB**; equal-weight family mean **31.66 dB**.
+- Development set, 24 images: Gaussian **29.58 dB**, salt-and-pepper
+  **36.64 dB**, mixed **30.59 dB**, spatial Gaussian **29.33 dB**; equal-weight
+  family mean **31.54 dB**.
+- Generated `noisy_test` set, 24 images: Gaussian **30.03 dB**,
+  salt-and-pepper **36.70 dB**, mixed **30.81 dB**, spatial Gaussian
+  **29.29 dB**; equal-weight family mean **31.71 dB**.
 
 These are local measurements, not a prediction of hidden-test performance.
 The generated test set shares its clean sources with Development.
